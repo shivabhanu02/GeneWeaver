@@ -136,3 +136,27 @@ if st.sidebar.button("Run DNA Analysis", type="primary"):
 
         except Exception as error:
             st.error(f"Analysis failed: {type(error).__name__}: {error}")
+
+# --------------------------------------------------
+# Benchmark Results Dashboard
+# --------------------------------------------------
+
+st.divider()
+st.header("📊 Performance Benchmark Results")
+
+benchmark_report = Path(
+    "benchmarks/day19_benchmark_report.md"
+)
+
+if benchmark_report.exists():
+    with st.expander("View CPU and GPU Benchmark Report", expanded=True):
+        report_content = benchmark_report.read_text(
+            encoding="utf-8"
+        )
+        st.markdown(report_content)
+else:
+    st.warning(
+        "Benchmark report not found. "
+        "Run the benchmark comparison script first."
+    )
+
