@@ -1,4 +1,5 @@
 
+import pandas as pd
 from pathlib import Path
 import tempfile
 
@@ -159,4 +160,62 @@ else:
         "Benchmark report not found. "
         "Run the benchmark comparison script first."
     )
+
+# --------------------------------------------------
+# Interactive Benchmark Charts
+# --------------------------------------------------
+
+st.divider()
+st.header("📈 Interactive Performance Charts")
+
+cpu_csv = Path("benchmarks/day18_cpu_benchmark.csv")
+gpu_csv = Path("benchmarks/day11_gpu_benchmark.csv")
+
+if cpu_csv.exists():
+    cpu_df = pd.read_csv(cpu_csv)
+
+    cpu_df["average_time_ms"] = (
+        cpu_df["average_time_seconds"] * 1000
+    )
+
+    st.subheader("Laptop CPU Performance")
+    st.caption("Hardware: Intel Core i5-1235U")
+
+    cpu_chart = cpu_df[
+        ["sequence_length", "average_time_ms"]
+    ].set_index("sequence_length")
+
+    st.bar_chart(cpu_chart)
+
+else:
+    st.warning("CPU benchmark CSV not found.")
+
+if gpu_csv.exists():
+    gpu_df = pd.read_csv(gpu_csv)
+
+    gpu_df["configuration"] = (
+        gpu_df["sequence_length"].astype(str)
+        + " bp / "
+        + gpu_df["batch_size"].astype(str)
+        + " candidates"
+    )
+
+    st.subheader("NVIDIA Tesla T4 Performance")
+    st.caption("Historical GPU benchmark results from Day 11.")
+
+    gpu_chart = gpu_df[
+        ["configuration", "gpu_average_ms"]
+    ].set_index("configuration")
+
+    st.bar_chart(gpu_chart)
+
+else:
+    st.warning("GPU benchmark CSV not found.")
+
+st.info(
+    "CPU and GPU charts show measurements from different "
+    "benchmark sessions. They should not be interpreted as "
+    "a direct performance comparison."
+)
+
 
