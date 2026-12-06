@@ -218,4 +218,102 @@ st.info(
     "a direct performance comparison."
 )
 
+# --------------------------------------------------
+# Day 22 - Benchmark Insights
+# --------------------------------------------------
+
+st.divider()
+st.header("🔍 Benchmark Insights")
+
+# CPU benchmark insights
+if cpu_csv.exists() and not cpu_df.empty:
+    st.subheader("CPU Benchmark Analysis")
+
+    fastest_cpu = cpu_df.loc[
+        cpu_df["average_time_seconds"].idxmin()
+    ]
+
+    slowest_cpu = cpu_df.loc[
+        cpu_df["average_time_seconds"].idxmax()
+    ]
+
+    average_cpu_ms = cpu_df["average_time_seconds"].mean() * 1000
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Average CPU Time",
+        f"{average_cpu_ms:.3f} ms"
+    )
+
+    col2.metric(
+        "Fastest Test",
+        f'{int(fastest_cpu["sequence_length"])} bp',
+        f'{fastest_cpu["average_time_seconds"] * 1000:.3f} ms'
+    )
+
+    col3.metric(
+        "Slowest Test",
+        f'{int(slowest_cpu["sequence_length"])} bp',
+        f'{slowest_cpu["average_time_seconds"] * 1000:.3f} ms'
+    )
+
+    st.caption(
+        "CPU insights are calculated from the recorded "
+        "laptop benchmark measurements."
+    )
+
+# Historical GPU benchmark insights
+if gpu_csv.exists() and not gpu_df.empty:
+    st.subheader("Historical GPU Benchmark Analysis")
+
+    valid_gpu = gpu_df.dropna(
+        subset=["speedup", "correctness"]
+    ).copy()
+
+    if not valid_gpu.empty:
+        average_speedup = valid_gpu["speedup"].mean()
+
+        best_gpu = valid_gpu.loc[
+            valid_gpu["speedup"].idxmax()
+        ]
+
+        passed_tests = (
+            valid_gpu["correctness"].astype(str).str.upper() == "PASS"
+        ).sum()
+
+        total_tests = len(valid_gpu)
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric(
+            "Average Recorded Speedup",
+            f"{average_speedup:.2f}x"
+        )
+
+        col2.metric(
+            "Highest Recorded Speedup",
+            f'{best_gpu["speedup"]:.2f}x'
+        )
+
+        col3.metric(
+            "Correctness Passed",
+            f"{passed_tests}/{total_tests}"
+        )
+
+        st.caption(
+            "Historical NVIDIA Tesla T4 benchmark results "
+            "from Day 11. These are not new GPU measurements."
+        )
+
+    else:
+        st.warning("No valid GPU benchmark records found.")
+
+st.info(
+    "Insights are calculated from the saved benchmark CSV files. "
+    "Historical GPU results and laptop CPU results come from "
+    "different hardware and sessions, so their timings are "
+    "not a direct comparison."
+)
+
 
