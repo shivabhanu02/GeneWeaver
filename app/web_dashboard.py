@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from src.pipeline import run_pipeline
+from app.pdf_report import create_pdf_report
 
 
 # --------------------------------------------------
@@ -220,7 +221,7 @@ if result is not None:
             st.info("No guide RNA matches found.")
 
     # --------------------------------------------------
-    # Day 23 - Downloadable Analysis Reports
+    # Day 24 - Downloadable Analysis Reports
     # --------------------------------------------------
 
     st.divider()
@@ -229,7 +230,7 @@ if result is not None:
 
     st.write(
         "Download your actual GeneWeaver analysis results "
-        "for documentation and further analysis."
+        "in PDF, JSON, and CSV formats."
     )
 
     # Complete JSON Report
@@ -249,10 +250,9 @@ if result is not None:
         on_click="ignore",
     )
 
-    # Collect Alignment Results
+    # Collect Alignment and Guide RNA Results
 
     alignment_export = []
-
     guide_export = []
 
     for export_record in result["records"]:
@@ -320,6 +320,31 @@ if result is not None:
     else:
         st.info(
             "No guide RNA matches available to download."
+        )
+
+    # --------------------------------------------------
+    # PDF Analysis Report
+    # --------------------------------------------------
+
+    st.subheader("📕 PDF Analysis Report")
+
+    try:
+
+        pdf_data = create_pdf_report(result)
+
+        st.download_button(
+            label="📥 Download Complete Analysis Report (PDF)",
+            data=pdf_data,
+            file_name="geneweaver_analysis_report.pdf",
+            mime="application/pdf",
+            key="download_pdf_report",
+            on_click="ignore",
+        )
+
+    except Exception as error:
+
+        st.error(
+            f"PDF generation failed: {type(error).__name__}: {error}"
         )
 
 
