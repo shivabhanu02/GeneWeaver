@@ -7,6 +7,13 @@ import pandas as pd
 import streamlit as st
 
 from src.pipeline import run_pipeline
+from src.history import (
+    initialize_database,
+    save_analysis,
+    get_all_history,
+    get_analysis_by_id,
+    delete_analysis,
+)
 from app.pdf_report import create_pdf_report
 
 
@@ -19,6 +26,178 @@ st.set_page_config(
     page_icon="🧬",
     layout="wide",
 )
+
+
+# --------------------------------------------------
+# Initialize Analysis History Database
+# --------------------------------------------------
+
+initialize_database()
+
+
+# --------------------------------------------------
+# Helper Functions
+# --------------------------------------------------
+
+def create_csv_exports(result):
+    alignment_export = []
+    guide_export = []
+
+    for record in result["records"]:
+        record_id = record["record_id"]
+
+        for alignment in record["alignments"]:
+            alignment_export.append({
+                "record_id": record_id,
+                "chunk_id": alignment["chunk_id"],
+                "start": alignment["start"],
+                "end": alignment["end"],
+                "score": alignment["alignment"]["score"],
+                "aligned_sequence1": alignment["alignment"]["aligned_sequence1"],
+                "aligned_sequence2": alignment["alignment"]["aligned_sequence2"],
+            })
+
+        for match in record["guide_matches"]:
+            guide_export.append({
+                "record_id": record_id,
+                **match,
+            })
+
+    alignment_columns = [
+        "record_id",
+        "chunk_id",
+        "start",
+        "end",
+        "score",
+        "aligned_sequence1",
+        "aligned_sequence2",
+    ]
+
+    alignment_df = pd.DataFrame(
+        alignment_export,
+        columns=alignment_columns,
+    )
+
+    guide_df = pd.DataFrame(guide_export)
+
+    return alignment_df, guide_df
+
+
+def display_result_summary(result):
+    summary = result["summary"]
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric(
+        "Records Processed",
+        summary["records_processed"],
+    )
+
+    col2.metric(
+        "Chunks Aligned",
+        summary["chunks_aligned"],
+    )
+
+    col3.metric(
+        "Guide RNA Matches",
+        summary["guide_matches_found"],
+    )
+
+    st.write(
+        "Execution backends:",
+        ", ".join(summary["alignment_backends"]) or "None",
+    )
+
+
+def display_record_details(result):
+    for record in result["records"]:
+        st.divider()
+
+        st.subheader(f"Record: {record['record_id']}")
+
+        st.write("Description:", record["description"])
+        st.write("Sequence length:", record["sequence_length"])
+        st.write("Backend:", record["alignment_backend"])
+
+        st.markdown("#### Alignment Results")
+
+        alignment_rows = []
+
+        for item in record["alignments"]:
+            alignment_rows.append({
+                "Chunk": item["chunk_id"],
+                "Start": item["start"],
+                "End": item["end"],
+                "Score": item["alignment"]["score"],
+                "Aligned DNA": item["alignment"]["aligned_sequence1"],
+                "Aligned Target": item["alignment"]["aligned_sequence2"],
+            })
+
+        st.dataframe(
+            alignment_rows,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        st.markdown("#### Guide RNA Matches")
+
+        if record["guide_matches"]:
+            st.dataframe(
+                record["guide_matches"],
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("No guide RNA matches found.")
+
+
+def display_download_buttons(result, prefix):
+    alignment_df, guide_df = create_csv_exports(result)
+
+    st.download_button(
+        label="📄 Download JSON Report",
+        data=json.dumps(result, indent=4, default=str),
+        file_name=f"{prefix}_analysis_report.json",
+        mime="application/json",
+        key=f"{prefix}_json",
+        on_click="ignore",
+    )
+
+    st.download_button(
+        label="📊 Download Alignment CSV",
+        data=alignment_df.to_csv(index=False),
+        file_name=f"{prefix}_alignment_results.csv",
+        mime="text/csv",
+        key=f"{prefix}_alignment_csv",
+        on_click="ignore",
+    )
+
+    if not guide_df.empty:
+        st.download_button(
+            label="🧬 Download Guide RNA CSV",
+            data=guide_df.to_csv(index=False),
+            file_name=f"{prefix}_guide_rna_matches.csv",
+            mime="text/csv",
+            key=f"{prefix}_guide_csv",
+            on_click="ignore",
+        )
+
+    try:
+        pdf_data = create_pdf_report(result)
+
+        st.download_button(
+            label="📕 Download PDF Report",
+            data=pdf_data,
+            file_name=f"{prefix}_analysis_report.pdf",
+            mime="application/pdf",
+            key=f"{prefix}_pdf",
+            on_click="ignore",
+        )
+
+    except Exception as error:
+        st.error(
+            f"PDF generation failed: {type(error).__name__}: {error}"
+        )
 
 
 # --------------------------------------------------
@@ -76,9 +255,12 @@ backend = st.sidebar.selectbox(
 if "geneweaver_result" not in st.session_state:
     st.session_state.geneweaver_result = None
 
+if "geneweaver_saved_id" not in st.session_state:
+    st.session_state.geneweaver_saved_id = None
+
 
 # --------------------------------------------------
-# Run DNA Analysis
+# Run DNA Analysis and Save to History
 # --------------------------------------------------
 
 if st.sidebar.button("Run DNA Analysis", type="primary"):
@@ -92,7 +274,6 @@ if st.sidebar.button("Run DNA Analysis", type="primary"):
     else:
         try:
             with tempfile.TemporaryDirectory() as temp_dir:
-
                 fasta_path = Path(temp_dir) / uploaded_file.name
 
                 fasta_path.write_bytes(
@@ -100,7 +281,6 @@ if st.sidebar.button("Run DNA Analysis", type="primary"):
                 )
 
                 with st.spinner("Running GeneWeaver analysis..."):
-
                     result = run_pipeline(
                         fasta_path=fasta_path,
                         target_sequence=target_sequence,
@@ -109,14 +289,20 @@ if st.sidebar.button("Run DNA Analysis", type="primary"):
                         execution_backend=backend,
                     )
 
+            # Save the completed analysis exactly once
+            history_id = save_analysis(result)
+
             st.session_state.geneweaver_result = result
+            st.session_state.geneweaver_saved_id = history_id
 
             st.success(
-                "DNA analysis completed successfully!"
+                f"Analysis completed and saved to history. "
+                f"History ID: {history_id}"
             )
 
         except Exception as error:
             st.session_state.geneweaver_result = None
+            st.session_state.geneweaver_saved_id = None
 
             st.error(
                 f"Analysis failed: {type(error).__name__}: {error}"
@@ -124,228 +310,153 @@ if st.sidebar.button("Run DNA Analysis", type="primary"):
 
 
 # --------------------------------------------------
-# Display Analysis Results
+# Display Current Analysis Results
 # --------------------------------------------------
 
 result = st.session_state.geneweaver_result
 
 if result is not None:
+    st.divider()
+    st.header("🧬 Current DNA Analysis Results")
 
-    summary = result["summary"]
+    display_result_summary(result)
+    display_record_details(result)
 
-    st.success("DNA analysis results are available.")
+    st.divider()
+    st.header("📥 Download Current Analysis Reports")
 
-    col1, col2, col3 = st.columns(3)
-
-    col1.metric(
-        "Records Processed",
-        summary["records_processed"],
+    display_download_buttons(
+        result,
+        f"geneweaver_current_{st.session_state.geneweaver_saved_id}",
     )
 
-    col2.metric(
-        "Chunks Aligned",
-        summary["chunks_aligned"],
+
+# --------------------------------------------------
+# Day 25 - Analysis History
+# --------------------------------------------------
+
+st.divider()
+st.header("🗂️ Analysis History")
+
+st.write(
+    "Previously completed DNA analyses are stored locally "
+    "in the GeneWeaver SQLite database."
+)
+
+history_records = get_all_history()
+
+if history_records:
+
+    st.success(
+        f"{len(history_records)} saved analysis record(s) found."
     )
 
-    col3.metric(
-        "Guide RNA Matches",
-        summary["guide_matches_found"],
+    history_table = []
+
+    for item in history_records:
+        history_table.append({
+            "History ID": item["id"],
+            "Analysis Date": item["analysis_date"],
+            "Records": item["records_processed"],
+            "Chunks": item["chunks_aligned"],
+            "Guide Matches": item["guide_matches_found"],
+            "Backends": item["execution_backends"],
+        })
+
+    st.dataframe(
+        pd.DataFrame(history_table),
+        use_container_width=True,
+        hide_index=True,
     )
 
-    st.subheader("Execution Summary")
+    history_ids = [item["id"] for item in history_records]
 
-    st.write(
-        "Execution backends:",
-        ", ".join(summary["alignment_backends"]) or "None",
+    selected_id = st.selectbox(
+        "Select an analysis to view or download",
+        options=history_ids,
+        format_func=lambda history_id: (
+            f"Analysis #{history_id} - "
+            + next(
+                (
+                    item["analysis_date"]
+                    for item in history_records
+                    if item["id"] == history_id
+                ),
+                "Unknown date",
+            )
+        ),
+        key="selected_history_id",
     )
 
-    # --------------------------------------------------
-    # Display Individual Records
-    # --------------------------------------------------
+    selected_analysis = get_analysis_by_id(selected_id)
 
-    for record in result["records"]:
+    if selected_analysis:
+        historical_result = selected_analysis["result"]
+
+        st.subheader(
+            f"📋 Saved Analysis #{selected_id}"
+        )
+
+        st.write(
+            "Analysis date:",
+            selected_analysis["analysis_date"],
+        )
+
+        display_result_summary(historical_result)
+
+        with st.expander(
+            "View saved DNA alignment details",
+            expanded=False,
+        ):
+            display_record_details(historical_result)
+
+        st.subheader("Download Previous Analysis Reports")
+
+        display_download_buttons(
+            historical_result,
+            f"geneweaver_history_{selected_id}",
+        )
 
         st.divider()
 
-        st.subheader(
-            f"Record: {record['record_id']}"
+        st.subheader("Delete Saved Analysis")
+
+        st.warning(
+            "Deleting an analysis permanently removes that history "
+            "entry from the local database."
         )
 
-        st.write(
-            "Description:",
-            record["description"],
+        confirm_delete = st.checkbox(
+            f"Confirm deletion of Analysis #{selected_id}",
+            key=f"confirm_delete_{selected_id}",
         )
 
-        st.write(
-            "Sequence length:",
-            record["sequence_length"],
-        )
+        if st.button(
+            "🗑️ Delete Selected Analysis",
+            disabled=not confirm_delete,
+            key=f"delete_history_{selected_id}",
+        ):
+            if delete_analysis(selected_id):
+                st.success(
+                    f"Analysis #{selected_id} deleted successfully."
+                )
 
-        st.write(
-            "Backend:",
-            record["alignment_backend"],
-        )
+                if st.session_state.geneweaver_saved_id == selected_id:
+                    st.session_state.geneweaver_result = None
+                    st.session_state.geneweaver_saved_id = None
 
-        st.markdown("#### Alignment Results")
-
-        alignment_rows = []
-
-        for item in record["alignments"]:
-
-            alignment_rows.append({
-                "Chunk": item["chunk_id"],
-                "Start": item["start"],
-                "End": item["end"],
-                "Score": item["alignment"]["score"],
-                "Aligned DNA": item["alignment"]["aligned_sequence1"],
-                "Aligned Target": item["alignment"]["aligned_sequence2"],
-            })
-
-        st.dataframe(
-            alignment_rows,
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        st.markdown("#### Guide RNA Matches")
-
-        if record["guide_matches"]:
-
-            st.dataframe(
-                record["guide_matches"],
-                use_container_width=True,
-                hide_index=True,
-            )
-
-        else:
-            st.info("No guide RNA matches found.")
-
-    # --------------------------------------------------
-    # Day 24 - Downloadable Analysis Reports
-    # --------------------------------------------------
-
-    st.divider()
-
-    st.header("📥 Download Analysis Reports")
-
-    st.write(
-        "Download your actual GeneWeaver analysis results "
-        "in PDF, JSON, and CSV formats."
-    )
-
-    # Complete JSON Report
-
-    report_json = json.dumps(
-        result,
-        indent=4,
-        default=str,
-    )
-
-    st.download_button(
-        label="📄 Download Complete Analysis Report (JSON)",
-        data=report_json,
-        file_name="geneweaver_analysis_report.json",
-        mime="application/json",
-        key="download_json_report",
-        on_click="ignore",
-    )
-
-    # Collect Alignment and Guide RNA Results
-
-    alignment_export = []
-    guide_export = []
-
-    for export_record in result["records"]:
-
-        record_id = export_record["record_id"]
-
-        for alignment in export_record["alignments"]:
-
-            alignment_export.append({
-                "record_id": record_id,
-                "chunk_id": alignment["chunk_id"],
-                "start": alignment["start"],
-                "end": alignment["end"],
-                "score": alignment["alignment"]["score"],
-                "aligned_sequence1": alignment["alignment"]["aligned_sequence1"],
-                "aligned_sequence2": alignment["alignment"]["aligned_sequence2"],
-            })
-
-        for match in export_record["guide_matches"]:
-
-            guide_export.append({
-                "record_id": record_id,
-                **match,
-            })
-
-    # Alignment CSV
-
-    alignment_df = pd.DataFrame(
-        alignment_export,
-        columns=[
-            "record_id",
-            "chunk_id",
-            "start",
-            "end",
-            "score",
-            "aligned_sequence1",
-            "aligned_sequence2",
-        ],
-    )
-
-    st.download_button(
-        label="📊 Download Alignment Results (CSV)",
-        data=alignment_df.to_csv(index=False),
-        file_name="geneweaver_alignment_results.csv",
-        mime="text/csv",
-        key="download_alignment_csv",
-        on_click="ignore",
-    )
-
-    # Guide RNA CSV
-
-    guide_df = pd.DataFrame(guide_export)
-
-    if not guide_df.empty:
-
-        st.download_button(
-            label="🧬 Download Guide RNA Matches (CSV)",
-            data=guide_df.to_csv(index=False),
-            file_name="geneweaver_guide_rna_matches.csv",
-            mime="text/csv",
-            key="download_guide_csv",
-            on_click="ignore",
-        )
+                st.rerun()
+            else:
+                st.error("The selected analysis could not be deleted.")
 
     else:
-        st.info(
-            "No guide RNA matches available to download."
-        )
+        st.warning("The selected analysis could not be loaded.")
 
-    # --------------------------------------------------
-    # PDF Analysis Report
-    # --------------------------------------------------
-
-    st.subheader("📕 PDF Analysis Report")
-
-    try:
-
-        pdf_data = create_pdf_report(result)
-
-        st.download_button(
-            label="📥 Download Complete Analysis Report (PDF)",
-            data=pdf_data,
-            file_name="geneweaver_analysis_report.pdf",
-            mime="application/pdf",
-            key="download_pdf_report",
-            on_click="ignore",
-        )
-
-    except Exception as error:
-
-        st.error(
-            f"PDF generation failed: {type(error).__name__}: {error}"
-        )
+else:
+    st.info(
+        "No analysis history is available yet. "
+        "Run your first DNA analysis to create a history record."
+    )
 
 
 # --------------------------------------------------
@@ -353,28 +464,20 @@ if result is not None:
 # --------------------------------------------------
 
 st.divider()
-
 st.header("📊 Performance Benchmark Results")
 
-benchmark_report = Path(
-    "benchmarks/day19_benchmark_report.md"
-)
+benchmark_report = Path("benchmarks/day19_benchmark_report.md")
 
 if benchmark_report.exists():
-
     with st.expander(
         "View CPU and GPU Benchmark Report",
         expanded=True,
     ):
-
         report_content = benchmark_report.read_text(
             encoding="utf-8"
         )
-
         st.markdown(report_content)
-
 else:
-
     st.warning(
         "Benchmark report not found. "
         "Run the benchmark comparison script first."
@@ -386,16 +489,10 @@ else:
 # --------------------------------------------------
 
 st.divider()
-
 st.header("📈 Interactive Performance Charts")
 
-cpu_csv = Path(
-    "benchmarks/day18_cpu_benchmark.csv"
-)
-
-gpu_csv = Path(
-    "benchmarks/day11_gpu_benchmark.csv"
-)
+cpu_csv = Path("benchmarks/day18_cpu_benchmark.csv")
+gpu_csv = Path("benchmarks/day11_gpu_benchmark.csv")
 
 cpu_df = pd.DataFrame()
 gpu_df = pd.DataFrame()
@@ -404,7 +501,6 @@ gpu_df = pd.DataFrame()
 # CPU Performance Chart
 
 if cpu_csv.exists():
-
     cpu_df = pd.read_csv(cpu_csv)
 
     cpu_df["average_time_ms"] = (
@@ -413,9 +509,7 @@ if cpu_csv.exists():
 
     st.subheader("Laptop CPU Performance")
 
-    st.caption(
-        "Hardware: Intel Core i5-1235U"
-    )
+    st.caption("Hardware: Intel Core i5-1235U")
 
     cpu_chart = cpu_df[
         ["sequence_length", "average_time_ms"]
@@ -424,16 +518,12 @@ if cpu_csv.exists():
     st.bar_chart(cpu_chart)
 
 else:
-
-    st.warning(
-        "CPU benchmark CSV not found."
-    )
+    st.warning("CPU benchmark CSV not found.")
 
 
 # GPU Performance Chart
 
 if gpu_csv.exists():
-
     gpu_df = pd.read_csv(gpu_csv)
 
     gpu_df["configuration"] = (
@@ -456,10 +546,7 @@ if gpu_csv.exists():
     st.bar_chart(gpu_chart)
 
 else:
-
-    st.warning(
-        "GPU benchmark CSV not found."
-    )
+    st.warning("GPU benchmark CSV not found.")
 
 
 st.info(
@@ -474,14 +561,12 @@ st.info(
 # --------------------------------------------------
 
 st.divider()
-
 st.header("🔍 Benchmark Insights")
 
 
 # CPU Benchmark Insights
 
 if not cpu_df.empty:
-
     st.subheader("CPU Benchmark Analysis")
 
     fastest_cpu = cpu_df.loc[
@@ -524,7 +609,6 @@ if not cpu_df.empty:
 # Historical GPU Benchmark Insights
 
 if not gpu_df.empty:
-
     st.subheader("Historical GPU Benchmark Analysis")
 
     valid_gpu = gpu_df.dropna(
@@ -532,10 +616,7 @@ if not gpu_df.empty:
     ).copy()
 
     if not valid_gpu.empty:
-
-        average_speedup = (
-            valid_gpu["speedup"].mean()
-        )
+        average_speedup = valid_gpu["speedup"].mean()
 
         best_gpu = valid_gpu.loc[
             valid_gpu["speedup"].idxmax()
@@ -574,10 +655,7 @@ if not gpu_df.empty:
         )
 
     else:
-
-        st.warning(
-            "No valid GPU benchmark records found."
-        )
+        st.warning("No valid GPU benchmark records found.")
 
 
 st.info(
