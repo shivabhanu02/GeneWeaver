@@ -9,3 +9,5 @@ htmlcov/
 .DS_Store
 Thumbs.db
 *.log
+# Local analysis history database
+data/geneweaver_history.db
