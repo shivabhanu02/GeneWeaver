@@ -200,6 +200,59 @@ def display_download_buttons(result, prefix):
         )
 
 
+def normalize_backends(item):
+    raw_backends = item.get("execution_backends") or "[]"
+
+    if isinstance(raw_backends, str):
+        try:
+            return json.loads(raw_backends)
+        except (json.JSONDecodeError, TypeError):
+            return []
+
+    if isinstance(raw_backends, list):
+        return raw_backends
+
+    return []
+
+
+def sort_history(records, sort_choice):
+    if sort_choice == "Newest first":
+        return sorted(
+            records,
+            key=lambda item: item["id"],
+            reverse=True,
+        )
+
+    if sort_choice == "Oldest first":
+        return sorted(
+            records,
+            key=lambda item: item["id"],
+        )
+
+    if sort_choice == "Most chunks":
+        return sorted(
+            records,
+            key=lambda item: item["chunks_aligned"],
+            reverse=True,
+        )
+
+    if sort_choice == "Most guide RNA matches":
+        return sorted(
+            records,
+            key=lambda item: item["guide_matches_found"],
+            reverse=True,
+        )
+
+    if sort_choice == "Highest analysis ID":
+        return sorted(
+            records,
+            key=lambda item: item["id"],
+            reverse=True,
+        )
+
+    return records
+
+
 # --------------------------------------------------
 # Application Header
 # --------------------------------------------------
@@ -289,7 +342,6 @@ if st.sidebar.button("Run DNA Analysis", type="primary"):
                         execution_backend=backend,
                     )
 
-            # Save the completed analysis exactly once
             history_id = save_analysis(result)
 
             st.session_state.geneweaver_result = result
@@ -332,15 +384,15 @@ if result is not None:
 
 
 # --------------------------------------------------
-# Day 25 - Analysis History
+# Day 26 - Search, Filter and Sort Analysis History
 # --------------------------------------------------
 
 st.divider()
 st.header("🗂️ Analysis History")
 
 st.write(
-    "Previously completed DNA analyses are stored locally "
-    "in the GeneWeaver SQLite database."
+    "Search, filter, sort, view, download, or delete previously completed "
+    "DNA analyses stored in the local GeneWeaver SQLite database."
 )
 
 history_records = get_all_history()
@@ -351,106 +403,209 @@ if history_records:
         f"{len(history_records)} saved analysis record(s) found."
     )
 
-    history_table = []
+    # Normalize backend values.
+    for item in history_records:
+        item["backend_list"] = normalize_backends(item)
+
+    # Search and backend filter.
+    filter_col1, filter_col2 = st.columns([2, 1])
+
+    with filter_col1:
+        history_search = st.text_input(
+            "🔎 Search by analysis ID or date",
+            placeholder="Example: 12 or 2026-12-09",
+            key="history_search_query",
+        )
+
+    all_backends = sorted({
+        str(backend_name).lower()
+        for item in history_records
+        for backend_name in item["backend_list"]
+        if backend_name
+    })
+
+    with filter_col2:
+        selected_backends = st.multiselect(
+            "Filter by execution backend",
+            options=all_backends,
+            default=all_backends,
+            key="history_backend_filter",
+        )
+
+    # Sorting options.
+    sort_choice = st.selectbox(
+        "Sort history by",
+        options=[
+            "Newest first",
+            "Oldest first",
+            "Most chunks",
+            "Most guide RNA matches",
+            "Highest analysis ID",
+        ],
+        index=0,
+        key="history_sort_choice",
+    )
+
+    # Apply search and backend filters.
+    filtered_history = []
+    search_term = history_search.strip().lower()
 
     for item in history_records:
-        history_table.append({
-            "History ID": item["id"],
-            "Analysis Date": item["analysis_date"],
-            "Records": item["records_processed"],
-            "Chunks": item["chunks_aligned"],
-            "Guide Matches": item["guide_matches_found"],
-            "Backends": item["execution_backends"],
-        })
 
-    st.dataframe(
-        pd.DataFrame(history_table),
-        use_container_width=True,
-        hide_index=True,
-    )
+        item_backends = [
+            str(backend_name).lower()
+            for backend_name in item["backend_list"]
+        ]
 
-    history_ids = [item["id"] for item in history_records]
+        matches_search = (
+            not search_term
+            or search_term in str(item["id"]).lower()
+            or search_term in str(item["analysis_date"]).lower()
+        )
 
-    selected_id = st.selectbox(
-        "Select an analysis to view or download",
-        options=history_ids,
-        format_func=lambda history_id: (
-            f"Analysis #{history_id} - "
-            + next(
-                (
-                    item["analysis_date"]
-                    for item in history_records
-                    if item["id"] == history_id
-                ),
-                "Unknown date",
+        matches_backend = (
+            not selected_backends
+            or any(
+                backend_name in selected_backends
+                for backend_name in item_backends
             )
-        ),
-        key="selected_history_id",
+        )
+
+        if matches_search and matches_backend:
+            filtered_history.append(item)
+
+    # Apply sorting.
+    filtered_history = sort_history(
+        filtered_history,
+        sort_choice,
     )
 
-    selected_analysis = get_analysis_by_id(selected_id)
+    st.caption(
+        f"Showing {len(filtered_history)} of "
+        f"{len(history_records)} saved analyses."
+    )
 
-    if selected_analysis:
-        historical_result = selected_analysis["result"]
+    if filtered_history:
 
-        st.subheader(
-            f"📋 Saved Analysis #{selected_id}"
+        # History table.
+        history_table = []
+
+        for item in filtered_history:
+            history_table.append({
+                "History ID": item["id"],
+                "Analysis Date": item["analysis_date"],
+                "Records": item["records_processed"],
+                "Chunks": item["chunks_aligned"],
+                "Guide Matches": item["guide_matches_found"],
+                "Backends": ", ".join(item["backend_list"]) or "None",
+            })
+
+        st.dataframe(
+            pd.DataFrame(history_table),
+            use_container_width=True,
+            hide_index=True,
         )
 
-        st.write(
-            "Analysis date:",
-            selected_analysis["analysis_date"],
-        )
+        # Select a filtered analysis.
+        history_ids = [
+            item["id"]
+            for item in filtered_history
+        ]
 
-        display_result_summary(historical_result)
-
-        with st.expander(
-            "View saved DNA alignment details",
-            expanded=False,
-        ):
-            display_record_details(historical_result)
-
-        st.subheader("Download Previous Analysis Reports")
-
-        display_download_buttons(
-            historical_result,
-            f"geneweaver_history_{selected_id}",
-        )
-
-        st.divider()
-
-        st.subheader("Delete Saved Analysis")
-
-        st.warning(
-            "Deleting an analysis permanently removes that history "
-            "entry from the local database."
-        )
-
-        confirm_delete = st.checkbox(
-            f"Confirm deletion of Analysis #{selected_id}",
-            key=f"confirm_delete_{selected_id}",
-        )
-
-        if st.button(
-            "🗑️ Delete Selected Analysis",
-            disabled=not confirm_delete,
-            key=f"delete_history_{selected_id}",
-        ):
-            if delete_analysis(selected_id):
-                st.success(
-                    f"Analysis #{selected_id} deleted successfully."
+        selected_id = st.selectbox(
+            "Select a filtered analysis to view or download",
+            options=history_ids,
+            format_func=lambda history_id: (
+                f"Analysis #{history_id} - "
+                + next(
+                    (
+                        item["analysis_date"]
+                        for item in filtered_history
+                        if item["id"] == history_id
+                    ),
+                    "Unknown date",
                 )
+            ),
+            key="selected_history_id",
+        )
 
-                if st.session_state.geneweaver_saved_id == selected_id:
-                    st.session_state.geneweaver_result = None
-                    st.session_state.geneweaver_saved_id = None
+        selected_analysis = get_analysis_by_id(selected_id)
 
-                st.rerun()
-            else:
-                st.error("The selected analysis could not be deleted.")
+        if selected_analysis:
+
+            historical_result = selected_analysis["result"]
+
+            st.subheader(
+                f"📋 Saved Analysis #{selected_id}"
+            )
+
+            st.write(
+                "Analysis date:",
+                selected_analysis["analysis_date"],
+            )
+
+            display_result_summary(historical_result)
+
+            with st.expander(
+                "View saved DNA alignment details",
+                expanded=False,
+            ):
+                display_record_details(historical_result)
+
+            # Historical downloads.
+            st.subheader("Download Previous Analysis Reports")
+
+            display_download_buttons(
+                historical_result,
+                f"geneweaver_history_{selected_id}",
+            )
+
+            st.divider()
+            st.subheader("Delete Saved Analysis")
+
+            st.warning(
+                "Deleting an analysis permanently removes that history "
+                "entry from the local database."
+            )
+
+            confirm_delete = st.checkbox(
+                f"Confirm deletion of Analysis #{selected_id}",
+                key=f"confirm_delete_{selected_id}",
+            )
+
+            if st.button(
+                "🗑️ Delete Selected Analysis",
+                disabled=not confirm_delete,
+                key=f"delete_history_{selected_id}",
+            ):
+
+                if delete_analysis(selected_id):
+
+                    st.success(
+                        f"Analysis #{selected_id} deleted successfully."
+                    )
+
+                    if st.session_state.geneweaver_saved_id == selected_id:
+                        st.session_state.geneweaver_result = None
+                        st.session_state.geneweaver_saved_id = None
+
+                    st.rerun()
+
+                else:
+                    st.error(
+                        "The selected analysis could not be deleted."
+                    )
+
+        else:
+            st.warning(
+                "The selected analysis could not be loaded."
+            )
 
     else:
-        st.warning("The selected analysis could not be loaded.")
+        st.info(
+            "No analyses match the current search and backend filters. "
+            "Change or clear the filters to see saved analyses."
+        )
 
 else:
     st.info(
@@ -466,17 +621,23 @@ else:
 st.divider()
 st.header("📊 Performance Benchmark Results")
 
-benchmark_report = Path("benchmarks/day19_benchmark_report.md")
+benchmark_report = Path(
+    "benchmarks/day19_benchmark_report.md"
+)
 
 if benchmark_report.exists():
+
     with st.expander(
         "View CPU and GPU Benchmark Report",
         expanded=True,
     ):
+
         report_content = benchmark_report.read_text(
             encoding="utf-8"
         )
+
         st.markdown(report_content)
+
 else:
     st.warning(
         "Benchmark report not found. "
@@ -491,8 +652,13 @@ else:
 st.divider()
 st.header("📈 Interactive Performance Charts")
 
-cpu_csv = Path("benchmarks/day18_cpu_benchmark.csv")
-gpu_csv = Path("benchmarks/day11_gpu_benchmark.csv")
+cpu_csv = Path(
+    "benchmarks/day18_cpu_benchmark.csv"
+)
+
+gpu_csv = Path(
+    "benchmarks/day11_gpu_benchmark.csv"
+)
 
 cpu_df = pd.DataFrame()
 gpu_df = pd.DataFrame()
@@ -501,6 +667,7 @@ gpu_df = pd.DataFrame()
 # CPU Performance Chart
 
 if cpu_csv.exists():
+
     cpu_df = pd.read_csv(cpu_csv)
 
     cpu_df["average_time_ms"] = (
@@ -509,7 +676,9 @@ if cpu_csv.exists():
 
     st.subheader("Laptop CPU Performance")
 
-    st.caption("Hardware: Intel Core i5-1235U")
+    st.caption(
+        "Hardware: Intel Core i5-1235U"
+    )
 
     cpu_chart = cpu_df[
         ["sequence_length", "average_time_ms"]
@@ -518,12 +687,15 @@ if cpu_csv.exists():
     st.bar_chart(cpu_chart)
 
 else:
-    st.warning("CPU benchmark CSV not found.")
+    st.warning(
+        "CPU benchmark CSV not found."
+    )
 
 
 # GPU Performance Chart
 
 if gpu_csv.exists():
+
     gpu_df = pd.read_csv(gpu_csv)
 
     gpu_df["configuration"] = (
@@ -533,7 +705,9 @@ if gpu_csv.exists():
         + " candidates"
     )
 
-    st.subheader("NVIDIA Tesla T4 Performance")
+    st.subheader(
+        "NVIDIA Tesla T4 Performance"
+    )
 
     st.caption(
         "Historical GPU benchmark results from Day 11."
@@ -546,7 +720,9 @@ if gpu_csv.exists():
     st.bar_chart(gpu_chart)
 
 else:
-    st.warning("GPU benchmark CSV not found.")
+    st.warning(
+        "GPU benchmark CSV not found."
+    )
 
 
 st.info(
@@ -567,7 +743,10 @@ st.header("🔍 Benchmark Insights")
 # CPU Benchmark Insights
 
 if not cpu_df.empty:
-    st.subheader("CPU Benchmark Analysis")
+
+    st.subheader(
+        "CPU Benchmark Analysis"
+    )
 
     fastest_cpu = cpu_df.loc[
         cpu_df["average_time_seconds"].idxmin()
@@ -609,13 +788,17 @@ if not cpu_df.empty:
 # Historical GPU Benchmark Insights
 
 if not gpu_df.empty:
-    st.subheader("Historical GPU Benchmark Analysis")
+
+    st.subheader(
+        "Historical GPU Benchmark Analysis"
+    )
 
     valid_gpu = gpu_df.dropna(
         subset=["speedup", "correctness"]
     ).copy()
 
     if not valid_gpu.empty:
+
         average_speedup = valid_gpu["speedup"].mean()
 
         best_gpu = valid_gpu.loc[
@@ -655,7 +838,9 @@ if not gpu_df.empty:
         )
 
     else:
-        st.warning("No valid GPU benchmark records found.")
+        st.warning(
+            "No valid GPU benchmark records found."
+        )
 
 
 st.info(
